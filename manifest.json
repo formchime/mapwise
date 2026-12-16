@@ -1,0 +1,10 @@
+{
+	"id": "mapwise",
+	"name": "Mapwise",
+	"version": "0.1.0",
+	"minAppVersion": "1.5.7",
+	"description": "See any note as a mind map built from its headings and lists, export it as SVG or PNG, and import or export XMind, OPML and FreeMind maps. Optional Pro upgrade.",
+	"author": "Smallbench Labs",
+	"authorUrl": "https://github.com/formchime",
+	"isDesktopOnly": false
+}
