@@ -57,18 +57,33 @@ export function buildDeviceLabel(p: PlatformFlags, code: string): string {
 	return ['Obsidian', platformName(p), code].join(' – ');
 }
 
+/** A store that may need its backing data written after the code is created. */
+export interface DeviceStore extends LocalStore {
+	needsSave?: boolean;
+}
+
 /**
  * Device-local storage for the device code. Not data.json: it can sync to other devices with the vault.
- * Obsidian 1.8.7+: app.loadLocalStorage (per vault, per device); older: window.localStorage (per device).
+ * Obsidian 1.8.7+: app.loadLocalStorage / app.saveLocalStorage (per vault, per device).
+ * Returns null on older Obsidian; the caller then uses dataJsonDeviceStore. Never touches window.localStorage.
  * Module-level (not a plugin method) so FREE_BUILD bundles tree-shake it away.
  */
-export function appLocalStore(app: unknown): LocalStore {
+export function appLocalStore(app: unknown): DeviceStore | null {
 	const a = app as { loadLocalStorage?: (k: string) => unknown; saveLocalStorage?: (k: string, v: string) => void };
 	if (typeof a.loadLocalStorage === 'function' && typeof a.saveLocalStorage === 'function') {
 		return { load: (k) => a.loadLocalStorage?.(k), save: (k, v) => a.saveLocalStorage?.(k, v) };
 	}
-	return {
-		load: (k) => { try { return window.localStorage.getItem(k); } catch { return null; } },
-		save: (k, v) => { try { window.localStorage.setItem(k, v); } catch { /* storage unavailable: code is regenerated next load */ } },
+	return null;
+}
+
+/**
+ * Fallback for Obsidian before 1.8.7: keeps the device code in the plugin's own data.json
+ * (settings.deviceCode). If a new code was created, needsSave is true and the caller writes data.json.
+ */
+export function dataJsonDeviceStore(settings: { deviceCode?: string }): DeviceStore {
+	const store: DeviceStore = {
+		load: () => settings.deviceCode ?? null,
+		save: (_k, v) => { settings.deviceCode = v; store.needsSave = true; },
 	};
+	return store;
 }

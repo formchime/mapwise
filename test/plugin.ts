@@ -65,5 +65,37 @@ void (async () => {
 	const n = app.vault.files.size;
 	assert((await plugin.importBytes('broken.xmind', new Uint8Array([80, 75, 3, 4, 0]))).length === 0 && app.vault.files.size === n, 'broken refused');
 	assert(/Could not import “broken.xmind”/.test(notices[notices.length - 1]), 'broken notice');
+
+	// 0.1.1: Obsidian without app.loadLocalStorage -> device code kept in data.json, stable across reloads.
+	const saved = plugin as unknown as { data: Record<string, unknown> | null };
+	const dc = (saved.data ?? {}).deviceCode;
+	assert(typeof dc === 'string' && /^[0-9a-z]{4}$/.test(dc), 'device code in data.json ' + JSON.stringify(dc));
+	assert(plugin.deviceCode === dc, 'plugin uses stored device code');
+	const again = new MapwisePlugin(app as never, { id: 'mapwise' } as never);
+	(again as unknown as { data: unknown }).data = saved.data; // same data.json
+	await again.onload();
+	assert(again.deviceCode === dc, 'device code stable after reload');
+	const local = new Map<string, unknown>();
+	const app2 = new App() as unknown as { loadLocalStorage: (k: string) => unknown; saveLocalStorage: (k: string, v: string) => void; data?: unknown };
+	app2.loadLocalStorage = (k) => local.get(k) ?? null; app2.saveLocalStorage = (k, v) => { local.set(k, v); };
+	const p2 = new MapwisePlugin(app2 as never, { id: 'mapwise' } as never);
+	await p2.onload();
+	assert(local.get('mapwise-device-code') === p2.deviceCode, 'device code in app local storage');
+	assert(!((app2 as { data?: Record<string, unknown> }).data ?? {}).deviceCode, 'data.json untouched when app local storage exists');
+
+	// License unlock path: a granted key for this benefit unlocks Pro; a key for another benefit does not.
+	{
+		const { LicenseManager, DEFAULT_LICENSE_CONFIG } = await import('../src/license/licenseManager');
+		const { EMPTY_LICENSE } = await import('../src/license/types');
+		const ok = { id: 'a1', status: 'granted', organization_id: DEFAULT_LICENSE_CONFIG.organizationId, benefit_id: DEFAULT_LICENSE_CONFIG.benefitId, customer_id: 'c', usage: 1, limit_activations: 5, expires_at: null };
+		let state = { ...EMPTY_LICENSE };
+		const lm = new LicenseManager({ ...EMPTY_LICENSE }, DEFAULT_LICENSE_CONFIG, async () => ({ status: 200, json: ok }), () => 1e12, async (c) => { state = c; });
+		lm.setDeviceLabel(plugin.deviceLabel);
+		await lm.activate('KEY-OK', plugin.deviceLabel);
+		assert(lm.isPro() && state.status === 'valid', 'granted key unlocks Pro: ' + JSON.stringify(state));
+		const lm2 = new LicenseManager({ ...EMPTY_LICENSE }, DEFAULT_LICENSE_CONFIG, async () => ({ status: 200, json: { ...ok, benefit_id: 'dbc1bdc5-7a1f-471d-90b6-e1367dd58e58' } }), () => 1e12, async () => {});
+		await lm2.activate('KEY-OTHER', plugin.deviceLabel);
+		assert(!lm2.isPro(), 'other product key stays locked');
+	}
 	console.log('plugin smoke test passed');
 })();

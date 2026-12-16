@@ -16,7 +16,7 @@ import { CHECKOUT_READY, CHECKOUT_URL } from './license/checkout';
 import { ConsentState, openCheckoutIfConsented, PRICE_LABEL } from './license/consent';
 import { buildConsentBlock } from './license/consentUi';
 import { obsidianHttpGetJson } from './license/obsidianHttp';
-import { appLocalStore, buildDeviceLabel, getDeviceCode } from './license/deviceLabel';
+import { appLocalStore, buildDeviceLabel, dataJsonDeviceStore, getDeviceCode } from './license/deviceLabel';
 
 export const VIEW_TYPE = 'mapwise-map';
 
@@ -28,6 +28,8 @@ interface Settings {
 	exportTheme: 'light' | 'dark';
 	importFolder: string;
 	license: LicenseCache;
+	/** Device code, only written on Obsidian versions without app.loadLocalStorage (before 1.8.7). */
+	deviceCode?: string;
 }
 const DEFAULTS: Settings = { hideTags: true, includeParagraphs: false, maxWidth: 260, fontSize: 14, exportTheme: 'light', importFolder: 'Mind maps', license: { ...EMPTY_LICENSE } };
 
@@ -59,9 +61,14 @@ const toBuffer = (u: Uint8Array): ArrayBuffer => u.buffer.slice(u.byteOffset, u.
 const parentOf = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 const safeFileName = (s: string) => s.replace(/[\\/:*?"<>|#^[\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Mind map';
 
-/** Builds real SVG DOM nodes from the light element tree (no innerHTML). */
+/**
+ * Builds real SVG DOM nodes from the light element tree (no innerHTML).
+ * Uses Obsidian's createSvg on a detached fragment, so nodes are created (not attached anywhere) in the
+ * same document as `doc`, the way document.createElementNS did.
+ */
 export function toDom(e: El, doc: Document): SVGElement {
-	const n = doc.createElementNS('http://www.w3.org/2000/svg', e.tag);
+	const n = createFragment().createSvg(e.tag as keyof SVGElementTagNameMap);
+	n.detach();
 	for (const [k, v] of Object.entries(e.attrs)) if (k !== 'xmlns') n.setAttribute(k, String(v));
 	for (const c of e.children) n.appendChild(typeof c === 'string' ? doc.createTextNode(c) : toDom(c, doc));
 	return n;
@@ -190,7 +197,11 @@ export default class MapwisePlugin extends Plugin {
 
 	async onload() {
 		await this.loadSettings();
-		this.deviceCode = getDeviceCode(appLocalStore(this.app));
+		// Device-local storage when Obsidian has it; otherwise this plugin's data.json (never window.localStorage).
+		const store = appLocalStore(this.app) ?? dataJsonDeviceStore(this.settings);
+		this.deviceCode = getDeviceCode(store);
+		// Written straight to data.json: views are not registered yet, and the key itself stays out of data.json when Keychain holds it.
+		if (store.needsSave) await this.saveData({ ...this.settings, license: { ...this.settings.license, key: this.keyStore.keyForDataJson(this.settings.license.key) } });
 		this.deviceLabel = buildDeviceLabel(Platform, this.deviceCode);
 		this.license = new LicenseManager(this.settings.license, DEFAULT_LICENSE_CONFIG, httpPost, () => Date.now(), async (cache) => {
 			this.keyStore.save(cache.key);
@@ -251,7 +262,9 @@ export default class MapwisePlugin extends Plugin {
 		if (!leaf) { leaf = this.app.workspace.getLeaf('split', 'vertical'); await leaf.setViewState({ type: VIEW_TYPE, active: false }); }
 		const v = leaf.view;
 		if (v instanceof MapView && file) v.follow(file);
-		void this.app.workspace.revealLeaf(leaf);
+		// revealLeaf returns a Promise since 1.7.2; on 1.5.7–1.7.1 bring the leaf forward with setActiveLeaf.
+		if (requireApiVersion('1.7.2')) void this.app.workspace.revealLeaf(leaf);
+		else this.app.workspace.setActiveLeaf(leaf, { focus: false });
 	}
 
 	async jumpTo(file: TFile | null, line: number) {
@@ -370,7 +383,7 @@ async function svgToPng(svg: string, w: number, h: number, scale: number): Promi
 	try {
 		const img = new Image();
 		await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(new Error('Could not draw the map.')); img.src = url; });
-		const c = activeDocument.createElement('canvas');
+		const c = createFragment().createEl('canvas'); // detached canvas, drawn off-screen
 		const s = Math.min(scale, 16000 / Math.max(w, h));
 		c.width = Math.ceil(w * s); c.height = Math.ceil(h * s);
 		const ctx = c.getContext('2d');

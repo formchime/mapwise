@@ -9,6 +9,7 @@ import { EMPTY_LICENSE } from '../src/license/types';
 import { CHECKOUT_READY, CHECKOUT_URL } from '../src/license/checkout';
 import { PRICE_LABEL, TERMS_URL } from '../src/license/consent';
 import { makePolarPost, POLAR_VERSION } from '../src/license/polarHttp';
+import { appLocalStore, dataJsonDeviceStore, getDeviceCode, DEVICE_CODE_KEY } from '../src/license/deviceLabel';
 
 let passed = 0;
 const failures: string[] = [];
@@ -133,6 +134,25 @@ test('every Polar request carries Polar-Version: 2026-10', async () => {
 	await lm.activate('KEY-1', 'dev'); await lm.clear();
 	assert(seen.length >= 2, 'requests ' + seen.length);
 	for (const s of seen) { has(s.url, 'api.polar.sh'); eq(s.headers['Polar-Version'], '2026-10'); }
+});
+
+test('device code: app.loadLocalStorage when available; data.json fallback otherwise; never window.localStorage', () => {
+	const mem = new Map<string, unknown>();
+	const app = { loadLocalStorage: (k: string) => mem.get(k) ?? null, saveLocalStorage: (k: string, v: string) => { mem.set(k, v); } };
+	const st = appLocalStore(app);
+	assert(st, 'app store');
+	const c1 = getDeviceCode(st, () => 0.5);
+	eq(mem.get(DEVICE_CODE_KEY), c1); eq(getDeviceCode(st), c1, 'stable');
+	eq(appLocalStore({}), null, 'old Obsidian -> null');
+	const settings: { deviceCode?: string } = {};
+	const fb = dataJsonDeviceStore(settings);
+	const c2 = getDeviceCode(fb, () => 0.25);
+	eq(settings.deviceCode, c2, 'stored in settings'); eq(fb.needsSave, true, 'needs save');
+	const fb2 = dataJsonDeviceStore(settings);
+	eq(getDeviceCode(fb2), c2, 'reloaded from data.json'); assert(!fb2.needsSave, 'no rewrite');
+	settings.deviceCode = 'BAD!';
+	const c3 = getDeviceCode(dataJsonDeviceStore(settings), () => 0.75);
+	assert(/^[0-9a-z]{4}$/.test(c3) && settings.deviceCode === c3, 'invalid code replaced');
 });
 
 void Promise.all(jobs).then(() => { for (const f of failures) console.error('FAIL ' + f); console.log(passed + ' passed, ' + failures.length + ' failed'); if (failures.length) process.exit(1); });

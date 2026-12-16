@@ -1,6 +1,6 @@
 {
 	"name": "mapwise",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "See any note as a mind map that follows your headings and lists; export SVG and PNG; import and export XMind, OPML and FreeMind. Works on desktop and mobile.",
 	"scripts": {
 		"build": "tsc --noEmit -p . && node esbuild.config.mjs production",
