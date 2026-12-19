@@ -16,7 +16,7 @@ void (async () => {
 	const plugin = new MapwisePlugin(app as never, { id: 'mapwise' } as never);
 	await plugin.onload();
 	const ids = plugin.commands.map((c) => c.id).join(',');
-	assert(ids === 'open-map,export-svg,export-png,export-xmind,export-opml,export-freemind,import-map,open-pro-settings', 'commands ' + ids);
+	assert(ids === 'open-map,search-topics,fit-map,zoom-in-map,zoom-out-map,collapse-level-1,collapse-level-2,collapse-level-3,collapse-all,expand-all,export-svg,export-png,export-xmind,export-opml,export-freemind,import-map,open-pro-settings', 'commands ' + ids);
 	assert(plugin.commands.every((c) => !c.id.includes('mapwise')), 'command ids must not contain the plugin id');
 	const p = plugin as unknown as { views: string[]; blocks: string[] };
 	assert(p.views.join() === VIEW_TYPE && p.blocks.join() === 'mapwise', 'view + code block registered');
@@ -34,11 +34,16 @@ void (async () => {
 	const svg2 = await plugin.exportImage(note, 'svg');
 	assert(svg2?.path === 'Projects/Launch mind map 1.svg' && svg.data === s, 'no overwrite');
 
-	// Pro formats refuse without Pro and write nothing.
+	// Pro formats preview without Pro and write nothing.
 	const before = app.vault.files.size;
 	assert(await plugin.exportFormat(note, 'xmind') === null && app.vault.files.size === before, 'xmind refused');
 	assert(notices[notices.length - 1].includes('Mapwise Pro (US$12 once)'), 'pro notice ' + notices[notices.length - 1]);
+	assert(notices[notices.length - 1].includes('Preview of Pro export'), 'export preview notice');
 	assert((await plugin.importBytes('m.opml', new Uint8Array([60]))).length === 0 && app.vault.files.size === before, 'import refused');
+	const { writeOpml } = await import('../src/formats');
+	const previewBytes = new TextEncoder().encode(writeOpml(plugin.outline(NOTE, 'Launch')));
+	assert((await plugin.importBytes('preview.opml', previewBytes)).length === 0 && app.vault.files.size === before, 'import preview writes nothing');
+	assert(notices[notices.length - 1].includes('Preview of “preview.opml”') && notices[notices.length - 1].includes('Nothing was imported'), 'import preview notice ' + notices[notices.length - 1]);
 
 	// Pro (stubbed): export all three formats, then import them back.
 	plugin.isPro = () => true;

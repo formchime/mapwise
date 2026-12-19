@@ -79,7 +79,7 @@ export function writeXmind(root: MapNode): Uint8Array {
 	const legacy = '<?xml version="1.0" encoding="UTF-8" standalone="no"?><xmap-content xmlns="urn:xmind:xmap:xmlns:content:2.0" version="2.0"><sheet id="' + xid() + '">' + xtopic(root) + '<title>' + esc(root.text) + '</title></sheet></xmap-content>';
 	return zipSync({
 		'content.json': strToU8(JSON.stringify(content)),
-		'metadata.json': strToU8(JSON.stringify({ creator: { name: 'Mapwise', version: '0.1.0' } })),
+		'metadata.json': strToU8(JSON.stringify({ creator: { name: 'Mapwise', version: '0.2.0' } })),
 		'manifest.json': strToU8(JSON.stringify({ 'file-entries': { 'content.json': {}, 'metadata.json': {} } })),
 		'content.xml': strToU8(legacy),
 		'META-INF/manifest.xml': strToU8('<?xml version="1.0" encoding="UTF-8" standalone="no"?><manifest xmlns="urn:xmind:xmap:xmlns:manifest:1.0"><file-entry full-path="content.xml" media-type="text/xml"/><file-entry full-path="META-INF/" media-type=""/><file-entry full-path="META-INF/manifest.xml" media-type="text/xml"/></manifest>'),

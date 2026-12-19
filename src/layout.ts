@@ -3,6 +3,7 @@
  * string (export) or turned into DOM nodes by the view. No obsidian import.
  */
 import { MapNode } from './outline';
+import { descendantCount } from './mapOps';
 
 export interface Theme { background: string; text: string; muted: string; rootFill: string; rootText: string; nodeFill: string; branches: string[]; font: string; }
 export const LIGHT: Theme = { background: '#ffffff', text: '#1f2328', muted: '#6e7781', rootFill: '#2b2d42', rootText: '#ffffff', nodeFill: '#f6f8fa', branches: ['#e4572e', '#17bebb', '#ffc914', '#76b041', '#7b5ea7', '#2e86ab', '#f18f01', '#c73e1d'], font: 'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans CJK TC", sans-serif' };
@@ -90,7 +91,15 @@ export function layout(root: MapNode, o: LayoutOptions = DEFAULT_LAYOUT): Layout
 export interface El { tag: string; attrs: Record<string, string | number>; children: Array<El | string>; }
 const el = (tag: string, attrs: Record<string, string | number>, ...children: Array<El | string>): El => ({ tag, attrs, children });
 
-export function svgTree(l: Layout, t: Theme, fontSize: number, interactive: boolean): El {
+/** Optional paint for the interactive view: search hits, the current hit, and the keyboard selection. */
+export interface SvgPaint {
+	matches?: Set<string>;
+	current?: string | null;
+	selected?: string | null;
+	dimUnmatched?: boolean;
+}
+
+export function svgTree(l: Layout, t: Theme, fontSize: number, interactive: boolean, paint?: SvgPaint): El {
 	const items: El[] = [el('rect', { x: 0, y: 0, width: l.width, height: l.height, fill: t.background })];
 	for (const b of l.boxes) {
 		if (!b.parent) continue;
@@ -101,7 +110,12 @@ export function svgTree(l: Layout, t: Theme, fontSize: number, interactive: bool
 	for (const b of l.boxes) {
 		const color = t.branches[b.branch % t.branches.length];
 		const size = b.depth === 0 ? fontSize * 1.25 : fontSize;
-		const g: El = el('g', interactive ? { class: 'mapwise-node', 'data-path': b.path, 'data-line': b.node.line } : {});
+		const cls = ['mapwise-node'];
+		if (paint?.matches?.has(b.path)) cls.push('mapwise-hit');
+		if (paint?.current === b.path) cls.push('mapwise-current');
+		if (paint?.selected === b.path) cls.push('mapwise-selected');
+		if (paint?.dimUnmatched && paint.matches && paint.matches.size && !paint.matches.has(b.path)) cls.push('mapwise-dim');
+		const g: El = el('g', interactive ? { class: cls.join(' '), 'data-path': b.path, 'data-line': b.node.line } : {});
 		if (b.depth === 0) g.children.push(el('rect', { x: r(b.x), y: r(b.y), width: r(b.w), height: r(b.h), rx: 10, fill: t.rootFill }));
 		else g.children.push(el('rect', { x: r(b.x), y: r(b.y), width: r(b.w), height: r(b.h), rx: 6, fill: t.nodeFill, stroke: color, 'stroke-width': b.depth === 1 ? 1.5 : 0.8 }));
 		const lh = size * 1.35;
@@ -111,9 +125,11 @@ export function svgTree(l: Layout, t: Theme, fontSize: number, interactive: bool
 		g.children.push(text);
 		if (b.hasChildren && b.depth > 0) {
 			const cx = b.x + b.w + 7, cy = b.y + b.h / 2;
+			const hidden = descendantCount(b.node);
+			const badge = hidden > 99 ? '99+' : String(hidden);
 			const dot = el('g', interactive ? { class: 'mapwise-toggle', 'data-path': b.path } : {},
-				el('circle', { cx: r(cx), cy: r(cy), r: 6, fill: t.background, stroke: color, 'stroke-width': 1.5 }));
-			if (b.collapsed) dot.children.push(el('text', { x: r(cx), y: r(cy + 3.5), 'font-size': 9, 'text-anchor': 'middle', fill: color, 'font-family': t.font }, String(b.node.children.length)));
+				el('circle', { cx: r(cx), cy: r(cy), r: hidden > 9 && b.collapsed ? 8 : 6, fill: t.background, stroke: color, 'stroke-width': 1.5 }));
+			if (b.collapsed) dot.children.push(el('text', { x: r(cx), y: r(cy + 3.5), 'font-size': hidden > 9 ? 8 : 9, 'text-anchor': 'middle', fill: color, 'font-family': t.font }, badge));
 			g.children.push(dot);
 		}
 		items.push(g);
