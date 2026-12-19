@@ -16,7 +16,8 @@ To install by hand, download `main.js`, `manifest.json` and `styles.css` from th
 
 1. Open a note and run **Mapwise: Open mind map of the current note** from the command palette, or click the ribbon icon. You can also right-click a note and choose **Open as mind map**.
 2. The map opens beside the note. A single `# Heading 1` becomes the centre; otherwise the note name does. Headings become branches, list items become topics under them, and checkboxes show as ☐ / ☑.
-3. Keep writing: the map updates as you type. Click a topic to jump to that line. Click the small circle on a topic to fold or unfold its branch. Drag to pan, use the mouse wheel or **−** / **+** to zoom, **Fit** to see the whole map.
+3. Keep writing: the map updates as you type. Click a topic to jump to that line. Click the small circle on a topic to fold or unfold its branch; a folded circle shows how many topics sit under it. Drag to pan, use the mouse wheel or **−** / **+** to zoom, **Fit** to see the whole map.
+4. Type in **Find topic** to highlight matches (Enter / Shift+Enter, or **n** / **N**, to step through them). **1** / **2** / **3** show that many levels; **Collapse** and **Expand** still fold or open the whole map. With the map focused: arrows move the selection, Space folds, Enter opens the line, **/** finds, **0** fits.
 
 **Export an image**
 
@@ -57,7 +58,7 @@ Not supported: editing the map by dragging topics (edit the note instead), image
 
 Mapwise Pro is a one-time purchase of US$12 (plus tax where it applies), with no subscription. Details and the buy button are on the [Mapwise page](https://formchime.com/mapwise/#pro). It adds the Pro rows in the table above. The free features will stay free.
 
-When you use an XMind, OPML or FreeMind command without Pro, Mapwise says that this is a Pro feature and opens its settings, where Pro is explained.
+When you use an XMind, OPML or FreeMind command without Pro, Mapwise shows a local preview of the topics, notes and file snippet, writes nothing, and offers the settings page where Pro is explained.
 
 Pro will not be sold in Japan. After you buy, Polar emails you a license key; paste it into the plugin's settings and press **Activate**. One key works on up to 5 devices.
 
@@ -97,7 +98,7 @@ Email support@formchime.com.
 npm install
 npm run build   # type check + bundle main.js
 npm run lint
-npm test        # outline parsing, layout, SVG, XMind/OPML/FreeMind round trips, license rules, plugin smoke test
+npm test        # outline parsing, layout, SVG, search, fold depth, keyboard navigation, Pro previews, XMind/OPML/FreeMind round trips, license rules, plugin smoke test
 ```
 
 ## License

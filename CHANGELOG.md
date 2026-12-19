@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 – 2026-12-19
+
+- Find a topic in the mind map: matches highlight, other topics dim, and folded branches open so the match is visible. Enter / Shift+Enter or n / N steps through hits.
+- Show 1, 2 or 3 levels of the map, plus keyboard shortcuts for zoom, fit, find, fold and moving the selection. Commands are in the palette so you can bind your own hotkeys.
+- A folded branch now shows how many topics sit under it, not only its direct children.
+- Without Pro, XMind / OPML / FreeMind export and import show a local preview (topic counts, notes, tasks and a short file snippet) and write nothing. Saving those files still needs Pro. SVG and PNG export stay free.
+
 ## 0.1.1 – 2026-12-17
 
 - Directory review fixes; no feature changes.

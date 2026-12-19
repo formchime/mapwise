@@ -2,6 +2,17 @@
 .mapwise-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--background-modifier-border); }
 .mapwise-info { flex: 1 1 auto; color: var(--text-muted); font-size: var(--font-ui-small); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mapwise-btn { font-size: var(--font-ui-small); padding: 2px 8px; height: auto; min-height: 28px; }
+.mapwise-search { flex: 0 1 160px; min-width: 96px; height: 28px; padding: 2px 8px; font-size: var(--font-ui-small); }
+.mapwise-view:focus { outline: none; }
+.mapwise-stage:focus { outline: none; }
+.mapwise-hit rect { stroke-width: 2.4px; }
+.mapwise-current rect { stroke: var(--interactive-accent); stroke-width: 2.8px; }
+.mapwise-selected rect { stroke: var(--text-accent); stroke-width: 2.2px; }
+.mapwise-dim { opacity: 0.38; }
+.mapwise-preview p { margin: 0 0 8px; }
+.mapwise-preview h3 { margin: 12px 0 6px; font-size: var(--font-ui-medium); }
+.mapwise-preview-snippet { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; padding: 8px; background: var(--background-secondary); border-radius: 6px; font-size: var(--font-ui-small); }
+.mapwise-preview-actions { display: flex; gap: 8px; margin-top: 12px; }
 .mapwise-stage { flex: 1 1 auto; position: relative; overflow: hidden; touch-action: none; cursor: grab; background: var(--background-primary); }
 .mapwise-canvas { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .mapwise-node { cursor: pointer; }

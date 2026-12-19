@@ -2,6 +2,10 @@ import { strToU8, zipSync, unzipSync } from 'fflate';
 import { DOMParser } from '@xmldom/xmldom';
 import { parseOutline, plainText, toMarkdown, countNodes, MapNode } from '../src/outline';
 import { layout, svgTree, svgString, wrap, LIGHT, DEFAULT_LAYOUT } from '../src/layout';
+import {
+	actionFromKey, ancestorPaths, collapsedForDepth, countNotes, countTasks, cycleIndex, descendantCount,
+	expandAncestors, findTopicMatches, navigatePath, nodeAt, previewExport, previewExports, previewImport, previewSnippet,
+} from '../src/mapOps';
 import { readXmind, writeXmind, readOpml, writeOpml, readFreeMind, writeFreeMind, readMap } from '../src/formats';
 import { MapOpenError } from '../src/zip';
 import { LicenseManager, DEFAULT_LICENSE_CONFIG } from '../src/license/licenseManager';
@@ -134,6 +138,135 @@ test('every Polar request carries Polar-Version: 2026-10', async () => {
 	await lm.activate('KEY-1', 'dev'); await lm.clear();
 	assert(seen.length >= 2, 'requests ' + seen.length);
 	for (const s of seen) { has(s.url, 'api.polar.sh'); eq(s.headers['Polar-Version'], '2026-10'); }
+});
+
+test('search finds topics case-insensitively and lists ancestor paths', () => {
+	const t = parseOutline(NOTE, O);
+	eq(findTopicMatches(t, '').length, 0);
+	eq(findTopicMatches(t, '   ').length, 0);
+	const hits = findTopicMatches(t, 'DAY');
+	eq(hits.length, 2);
+	eq(hits[0].text, 'Day one with $E=mc^2$ math');
+	eq(hits[1].text, 'Day two: museum highlight code');
+	assert(hits[0].path.startsWith('0/'), 'path under root');
+	eq(findTopicMatches(t, '日本語').length, 1);
+	eq(findTopicMatches(t, 'no-such-topic').length, 0);
+	eq(ancestorPaths('0').join(','), '');
+	eq(ancestorPaths('0/1/2').join(','), '0,0/1');
+	eq(nodeAt(t, '0')!.text, 'Trip plan');
+	eq(nodeAt(t, '0/0')!.text, 'Before');
+	eq(nodeAt(t, '9/0'), null);
+	eq(nodeAt(t, '0/99'), null);
+});
+test('search expands collapsed ancestors so a buried match becomes visible', () => {
+	const t = parseOutline('# Root\n## Hidden branch\n- secret topic\n## Other\n- visible', O);
+	const collapsed = collapsedForDepth(t, 1);
+	assert(collapsed.has('0/0'), 'level 1 folds the branch');
+	const hits = findTopicMatches(t, 'secret');
+	eq(hits.length, 1);
+	expandAncestors(collapsed, hits.map((h) => h.path));
+	assert(!collapsed.has('0/0'), 'ancestor unfolded');
+	const laid = layout(t, { ...DEFAULT_LAYOUT, collapsed });
+	assert(laid.boxes.some((b) => b.node.text === 'secret topic'), 'match is laid out');
+});
+test('collapse to depth keeps the root open and folds deeper branches', () => {
+	const t = parseOutline(NOTE, O);
+	const d1 = collapsedForDepth(t, 1);
+	assert(!d1.has('0'), 'root stays open');
+	assert(d1.has('0/0') && d1.has('0/1'), 'first-level branches fold');
+	const l1 = layout(t, { ...DEFAULT_LAYOUT, collapsed: d1 });
+	eq(l1.boxes.length, 1 + t.children.length);
+	const d2 = collapsedForDepth(t, 2);
+	assert(!d2.has('0/0'), 'level 2 keeps first-level branches open');
+	assert([...d2].every((p) => p.split('/').length - 1 >= 2), 'only depth 2+ folded');
+	eq(collapsedForDepth(t, 0).size, collapsedForDepth(t, 1).size, 'levels below 1 treated as 1');
+	eq(collapsedForDepth(t, 99).size, 0, 'deep enough shows everything');
+});
+test('keyboard navigation walks parent, child and siblings and unfolds on the way in', () => {
+	const t = parseOutline('# Root\n## A\n- a1\n- a2\n## B\n- b1', O);
+	const collapsed = new Set(['0/0']);
+	eq(navigatePath(t, '0', 'child', collapsed), '0/0');
+	eq(navigatePath(t, '0/0', 'child', collapsed), '0/0/0');
+	assert(!collapsed.has('0/0'), 'moving to a child unfolds');
+	eq(navigatePath(t, '0/0/0', 'next', collapsed), '0/0/1');
+	eq(navigatePath(t, '0/0/1', 'next', collapsed), '0/0/1', 'stops at last sibling');
+	eq(navigatePath(t, '0/0/0', 'prev', collapsed), '0/0/0', 'stops at first sibling');
+	eq(navigatePath(t, '0/0/1', 'parent', collapsed), '0/0');
+	eq(navigatePath(t, '0', 'parent', collapsed), '0');
+	eq(navigatePath(t, '0/1', 'child', collapsed), '0/1/0');
+	eq(cycleIndex(0, 3, 1), 1);
+	eq(cycleIndex(2, 3, 1), 0);
+	eq(cycleIndex(0, 3, -1), 2);
+	eq(cycleIndex(0, 0, 1), -1);
+});
+test('map shortcuts ignore modifier chords and map the documented keys', () => {
+	const k = (key: string, extra: Partial<{ shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey: boolean }> = {}) =>
+		actionFromKey({ key, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...extra });
+	eq(k('+', {})!.type, 'zoom');
+	eq((k('=') as { factor: number }).factor, 1.2);
+	eq((k('-') as { factor: number }).factor, 1 / 1.2);
+	eq(k('0')!.type, 'fit');
+	eq(k('/')!.type, 'search');
+	eq((k('2') as { levels: number }).levels, 2);
+	eq(k('e')!.type, 'expand');
+	eq(k('c')!.type, 'collapse');
+	eq((k('ArrowRight') as { dir: string }).dir, 'child');
+	eq(k(' ')!.type, 'toggle');
+	eq(k('Enter')!.type, 'open');
+	eq(k('n')!.type, 'nextMatch');
+	eq(k('n', { shiftKey: true })!.type, 'prevMatch');
+	eq(k('Escape')!.type, 'clearSearch');
+	eq(k('n', { ctrlKey: true }), null);
+	eq(k('s', { metaKey: true }), null);
+	eq(k('x'), null);
+});
+test('collapsed badge counts every hidden topic, not only direct children', () => {
+	const t = parseOutline('# Root\n## Branch\n- one\n  - nested\n- two', O);
+	eq(descendantCount(t), countNodes(t) - 1);
+	eq(descendantCount(t.children[0]), 3);
+	const laid = layout(t, { ...DEFAULT_LAYOUT, collapsed: new Set(['0/0']) });
+	const svg = svgString(svgTree(laid, LIGHT, 14, true));
+	has(svg, '>3</text>');
+	lacks(svg, '>2</text>');
+});
+test('search paint marks hits, dims the rest, and leaves export SVG unchanged', () => {
+	const t = parseOutline('# Root\n## Alpha\n- Beta match\n## Gamma', O);
+	const laid = layout(t, DEFAULT_LAYOUT);
+	const hit = laid.boxes.find((b) => b.node.text === 'Beta match')!;
+	const painted = svgString(svgTree(laid, LIGHT, 14, true, { matches: new Set([hit.path]), current: hit.path, selected: '0', dimUnmatched: true }));
+	has(painted, 'mapwise-hit'); has(painted, 'mapwise-current'); has(painted, 'mapwise-selected'); has(painted, 'mapwise-dim');
+	const plain = svgString(svgTree(laid, LIGHT, 14, false));
+	lacks(plain, 'mapwise-hit'); lacks(plain, 'mapwise-dim');
+});
+test('Pro export preview summarises formats and truncates the snippet', () => {
+	const t: MapNode = { text: 'Root', line: -1, children: [{ text: 'A', line: -1, note: 'n', task: 'todo', children: [{ text: 'a1', line: -1, children: [] }] }, { text: 'B', line: -1, children: [] }] };
+	eq(countNotes(t), 1); eq(countTasks(t), 1);
+	const rows = previewExports(t);
+	eq(rows.length, 3);
+	eq(rows[0].format, 'xmind'); eq(rows[0].topics, 4); eq(rows[0].notes, 1); eq(rows[0].tasks, 1);
+	has(rows[0].snippet, 'XMind sheet: Root'); has(rows[0].snippet, 'A');
+	has(rows[1].snippet, '<opml'); has(rows[1].hint, 'outliners');
+	has(rows[2].snippet, '<map'); has(rows[2].label, 'FreeMind');
+	const long = Array.from({ length: 40 }, (_, i) => 'line ' + i).join('\n');
+	const snip = previewSnippet(long, 12, 800);
+	eq(snip.split('\n').length, 13);
+	has(snip, '…');
+	lacks(snip, 'line 20');
+	eq(previewSnippet('short'), 'short');
+	has(previewExport(t, 'opml').snippet, 'text="Root"');
+});
+test('Pro import preview lists sheets, samples and counts without writing notes', () => {
+	const maps: MapNode[] = [
+		{ text: 'One', line: -1, note: 'hello', children: [{ text: 'x', line: -1, task: 'done', children: [{ text: 'x1', line: -1, children: [] }] }] },
+		{ text: 'Two', line: -1, children: [] },
+	];
+	const p = previewImport('deck.xmind', maps);
+	eq(p.fileName, 'deck.xmind');
+	eq(p.maps.length, 2);
+	eq(p.totalTopics, countNodes(maps[0]) + countNodes(maps[1]));
+	eq(p.maps[0].notes, 1); eq(p.maps[0].tasks, 1);
+	eq(p.maps[0].sample.join('|'), 'x|  x1');
+	eq(p.maps[1].sample.length, 0);
 });
 
 test('device code: app.loadLocalStorage when available; data.json fallback otherwise; never window.localStorage', () => {

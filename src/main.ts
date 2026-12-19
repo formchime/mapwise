@@ -1,10 +1,14 @@
 import {
-	App, FuzzyMatch, FuzzySuggestModal, ItemView, MarkdownView, Menu, Notice, Platform, Plugin, PluginSettingTab, Setting,
+	App, FuzzyMatch, FuzzySuggestModal, ItemView, MarkdownView, Menu, Modal, Notice, Platform, Plugin, PluginSettingTab, Setting,
 	SettingDefinitionGroup, SettingDefinitionItem, TAbstractFile, TFile, TFolder, WorkspaceLeaf, debounce, normalizePath, requestUrl, requireApiVersion,
 } from 'obsidian';
 import { countNodes, MapNode, parseOutline, toMarkdown } from './outline';
-import { DARK, El, LIGHT, layout, svgString, svgTree, Theme } from './layout';
+import { DARK, El, Layout, LIGHT, layout, svgString, svgTree, Theme } from './layout';
 import { formatOf, MapFormat, readMap, writeFreeMind, writeOpml, writeXmind } from './formats';
+import {
+	actionFromKey, collapsedForDepth, cycleIndex, expandAncestors, findTopicMatches, MapAction,
+	navigatePath, nodeAt, previewExports, previewImport, TopicHit,
+} from './mapOps';
 import { MapOpenError } from './zip';
 import { XmlParser } from './xml';
 import { LicenseManager, DEFAULT_LICENSE_CONFIG } from './license/licenseManager';
@@ -83,6 +87,13 @@ class MapView extends ItemView {
 	private stage!: HTMLElement;
 	private canvas!: HTMLElement;
 	private info!: HTMLElement;
+	private searchEl!: HTMLInputElement;
+	private query = '';
+	private hits: TopicHit[] = [];
+	private hitIndex = -1;
+	private selected = '0';
+	private lastLayout: Layout | null = null;
+	private pendingCenter: string | null = null;
 	lastSvg = '';
 	constructor(leaf: WorkspaceLeaf, private plugin: MapwisePlugin) { super(leaf); }
 	getViewType(): string { return VIEW_TYPE; }
@@ -93,18 +104,28 @@ class MapView extends ItemView {
 		const root = this.contentEl;
 		root.empty();
 		root.addClass('mapwise-view');
+		root.tabIndex = 0;
 		const bar = root.createDiv({ cls: 'mapwise-bar' });
 		this.info = bar.createSpan({ cls: 'mapwise-info' });
+		this.searchEl = bar.createEl('input', { cls: 'mapwise-search', attr: { type: 'search', placeholder: 'Find topic', 'aria-label': 'Find topic' } });
+		this.searchEl.addEventListener('input', () => { this.setQuery(this.searchEl.value); });
+		this.searchEl.addEventListener('keydown', (e: KeyboardEvent) => {
+			if (e.key === 'Enter') { e.preventDefault(); this.stepMatch(e.shiftKey ? -1 : 1); }
+			if (e.key === 'Escape') { e.preventDefault(); this.clearSearch(); this.stage.focus(); }
+		});
 		const btn = (label: string, icon: string, fn: () => void) => { const b = bar.createEl('button', { cls: 'clickable-icon mapwise-btn', attr: { 'aria-label': label } }); b.setText(icon); b.addEventListener('click', fn); return b; };
 		btn('Zoom out', '−', () => this.zoom(1 / 1.2));
 		btn('Zoom in', '+', () => this.zoom(1.2));
 		btn('Fit', 'Fit', () => this.fit(2));
+		btn('Show 1 level', '1', () => this.collapseToDepth(1));
+		btn('Show 2 levels', '2', () => this.collapseToDepth(2));
+		btn('Show 3 levels', '3', () => this.collapseToDepth(3));
 		btn('Collapse all', 'Collapse', () => { this.collapseAll(); });
 		btn('Expand all', 'Expand', () => { this.collapsed.clear(); this.render(); });
 		btn('Export SVG', 'SVG', () => { void this.plugin.exportImage(this.file, 'svg'); });
 		btn('Export PNG', 'PNG', () => { void this.plugin.exportImage(this.file, 'png'); });
 		btn('Export as XMind, OPML or FreeMind (Pro)', 'XMind…', () => { this.plugin.exportMenu(this.file); });
-		this.stage = root.createDiv({ cls: 'mapwise-stage' });
+		this.stage = root.createDiv({ cls: 'mapwise-stage', attr: { tabindex: '0', 'aria-label': 'Mind map' } });
 		this.canvas = this.stage.createDiv({ cls: 'mapwise-canvas' });
 		this.registerDomEvent(this.stage, 'wheel', (e: WheelEvent) => { e.preventDefault(); if (e.ctrlKey || e.metaKey) this.zoom(e.deltaY < 0 ? 1.1 : 1 / 1.1); else { this.tx -= e.deltaX; this.ty -= e.deltaY; this.apply(); } }, { passive: false });
 		let drag: { x: number; y: number; tx: number; ty: number } | null = null;
@@ -114,16 +135,21 @@ class MapView extends ItemView {
 		this.registerDomEvent(this.canvas, 'click', (e: MouseEvent) => {
 			const t = e.target as Element;
 			const toggle = t.closest('.mapwise-toggle');
-			if (toggle) { const p = toggle.getAttribute('data-path') ?? ''; if (this.collapsed.has(p)) this.collapsed.delete(p); else this.collapsed.add(p); this.render(); return; }
+			if (toggle) { const p = toggle.getAttribute('data-path') ?? ''; if (this.collapsed.has(p)) this.collapsed.delete(p); else this.collapsed.add(p); this.selected = p; this.render(); return; }
 			const node = t.closest('.mapwise-node');
-			if (node) void this.plugin.jumpTo(this.file, parseInt(node.getAttribute('data-line') ?? '-1', 10));
+			if (node) { this.selected = node.getAttribute('data-path') ?? this.selected; void this.plugin.jumpTo(this.file, parseInt(node.getAttribute('data-line') ?? '-1', 10)); }
 		});
+		this.registerDomEvent(root, 'keydown', (e: KeyboardEvent) => this.onKey(e));
 		this.follow(this.app.workspace.getActiveFile());
 	}
 
 	follow(file: TFile | null) {
 		if (!file || file.extension !== 'md') return;
-		if (this.file?.path !== file.path) { this.collapsed.clear(); this.file = file; this.tx = 0; this.ty = 0; this.scale = 1; this.needsFit = true; }
+		if (this.file?.path !== file.path) {
+			this.collapsed.clear(); this.file = file; this.tx = 0; this.ty = 0; this.scale = 1; this.needsFit = true;
+			this.query = ''; this.hits = []; this.hitIndex = -1; this.selected = '0';
+			if (this.searchEl) this.searchEl.value = '';
+		}
 		void this.refresh();
 	}
 
@@ -137,25 +163,99 @@ class MapView extends ItemView {
 
 	render() {
 		if (!this.tree || !this.canvas) return;
+		this.hits = findTopicMatches(this.tree, this.query);
+		if (this.hits.length) {
+			if (this.hitIndex < 0 || this.hitIndex >= this.hits.length) this.hitIndex = 0;
+			expandAncestors(this.collapsed, this.hits.map((h) => h.path));
+		} else this.hitIndex = -1;
+		if (!nodeAt(this.tree, this.selected)) this.selected = '0';
 		const s = this.plugin.settings;
 		const l = layout(this.tree, { maxWidth: s.maxWidth, fontSize: s.fontSize, hGap: 48, vGap: 10, collapsed: this.collapsed });
-		const tree = svgTree(l, themeFromCss(this.contentEl), s.fontSize, true);
+		this.lastLayout = l;
+		const current = this.hitIndex >= 0 ? this.hits[this.hitIndex].path : null;
+		const tree = svgTree(l, themeFromCss(this.contentEl), s.fontSize, true, {
+			matches: new Set(this.hits.map((h) => h.path)),
+			current,
+			selected: this.selected,
+			dimUnmatched: this.hits.length > 0,
+		});
 		this.canvas.empty();
 		this.canvas.appendChild(toDom(tree, this.contentEl.doc));
 		this.lastSvg = svgString(tree);
-		this.info.setText((this.file?.basename ?? '') + ' · ' + (countNodes(this.tree) - 1) + ' topics');
+		this.info.setText(this.infoText());
 		(this.leaf as unknown as { updateHeader?: () => void }).updateHeader?.();
 		this.apply();
 		if (this.needsFit) { this.needsFit = false; window.requestAnimationFrame(() => this.fit(1)); }
+		else if (this.pendingCenter) { const p = this.pendingCenter; this.pendingCenter = null; this.centerOn(p); }
 	}
 	private needsFit = true;
 
-	collapseAll() {
+	private infoText(): string {
+		const topics = this.tree ? countNodes(this.tree) - 1 : 0;
+		let s = (this.file?.basename ?? '') + ' · ' + topics + ' topics';
+		if (this.query.trim()) s += this.hits.length ? ' · ' + (this.hitIndex + 1) + '/' + this.hits.length + ' matches' : ' · no matches';
+		return s;
+	}
+
+	collapseAll() { this.collapseToDepth(1); }
+	collapseToDepth(levels: number) {
 		if (!this.tree) return;
-		const walk = (n: MapNode, path: string, depth: number) => { if (depth >= 1 && n.children.length) this.collapsed.add(path); n.children.forEach((c, i) => walk(c, path + '/' + i, depth + 1)); };
-		walk(this.tree, '0', 0);
+		this.collapsed = collapsedForDepth(this.tree, levels);
 		this.render();
 	}
+	focusSearch() { this.searchEl?.focus(); this.searchEl?.select(); }
+	zoomBy(f: number) { this.zoom(f); }
+	fitMap() { this.fit(2); }
+	expandAll() { this.collapsed.clear(); this.render(); }
+
+	setQuery(q: string) {
+		this.query = q;
+		this.hitIndex = 0;
+		this.render();
+		if (this.hits[0]) this.centerOn(this.hits[0].path);
+	}
+	clearSearch() {
+		this.query = ''; this.hits = []; this.hitIndex = -1;
+		if (this.searchEl) this.searchEl.value = '';
+		this.render();
+	}
+	stepMatch(delta: number) {
+		if (!this.hits.length) return;
+		this.hitIndex = cycleIndex(this.hitIndex < 0 ? 0 : this.hitIndex, this.hits.length, delta);
+		this.selected = this.hits[this.hitIndex].path;
+		this.pendingCenter = this.selected;
+		this.render();
+	}
+
+	private onKey(e: KeyboardEvent) {
+		const t = e.target as HTMLElement;
+		if (t === this.searchEl || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') return;
+		const action = actionFromKey(e);
+		if (!action) return;
+		e.preventDefault();
+		this.runAction(action);
+	}
+	private runAction(action: MapAction) {
+		if (action.type === 'zoom') this.zoom(action.factor);
+		else if (action.type === 'fit') this.fit(2);
+		else if (action.type === 'search') this.focusSearch();
+		else if (action.type === 'depth') this.collapseToDepth(action.levels);
+		else if (action.type === 'expand') this.expandAll();
+		else if (action.type === 'collapse') this.collapseAll();
+		else if (action.type === 'nav' && this.tree) { this.selected = navigatePath(this.tree, this.selected, action.dir, this.collapsed); this.pendingCenter = this.selected; this.render(); }
+		else if (action.type === 'toggle' && this.tree) {
+			const n = nodeAt(this.tree, this.selected);
+			if (n?.children.length) { if (this.collapsed.has(this.selected)) this.collapsed.delete(this.selected); else this.collapsed.add(this.selected); this.render(); }
+		}
+		else if (action.type === 'open' && this.tree) {
+			const n = nodeAt(this.tree, this.selected);
+			if (n) void this.plugin.jumpTo(this.file, n.line);
+		}
+		else if (action.type === 'nextMatch') this.stepMatch(1);
+		else if (action.type === 'prevMatch') this.stepMatch(-1);
+		else if (action.type === 'clearSearch') this.clearSearch();
+	}
+
 	private zoom(f: number) { this.scale = Math.min(4, Math.max(0.2, this.scale * f)); this.apply(); }
 	private fit(maxScale = 2) {
 		const svg = this.canvas.querySelector('svg');
@@ -167,7 +267,35 @@ class MapView extends ItemView {
 		this.tx = (r.width - w * this.scale) / 2; this.ty = (r.height - h * this.scale) / 2;
 		this.apply();
 	}
+	private centerOn(path: string) {
+		const b = this.lastLayout?.boxes.find((x) => x.path === path);
+		if (!b || !this.stage) return;
+		const r = this.stage.getBoundingClientRect();
+		if (r.width < 10 || r.height < 10) return;
+		this.tx = r.width / 2 - (b.x + b.w / 2) * this.scale;
+		this.ty = r.height / 2 - (b.y + b.h / 2) * this.scale;
+		this.apply();
+	}
 	private apply() { this.canvas.style.transform = 'translate(' + this.tx + 'px,' + this.ty + 'px) scale(' + this.scale + ')'; }
+}
+
+class ProPreviewModal extends Modal {
+	constructor(app: App, private plugin: MapwisePlugin, private heading: string, private lines: string[], private snippets: Array<{ title: string; body: string }>) { super(app); }
+	onOpen(): void {
+		this.titleEl.setText(this.heading);
+		const el = this.contentEl;
+		el.empty();
+		el.addClass('mapwise-preview');
+		for (const line of this.lines) el.createEl('p', { text: line });
+		for (const s of this.snippets) {
+			el.createEl('h3', { text: s.title });
+			el.createEl('pre', { cls: 'mapwise-preview-snippet', text: s.body });
+		}
+		const row = el.createDiv({ cls: 'mapwise-preview-actions' });
+		row.createEl('button', { cls: 'mod-cta', text: 'Open Pro settings' }).addEventListener('click', () => { this.close(); this.plugin.openProSettings(); });
+		row.createEl('button', { text: 'Close' }).addEventListener('click', () => this.close());
+	}
+	onClose(): void { this.contentEl.empty(); }
 }
 
 /** Uses the current Obsidian theme colours in the view; exports use a fixed light or dark theme. */
@@ -213,6 +341,15 @@ export default class MapwisePlugin extends Plugin {
 		this.registerView(VIEW_TYPE, (leaf) => new MapView(leaf, this));
 		this.addRibbonIcon('git-fork', 'Open mind map of the current note', () => { void this.openMap(); });
 		this.addCommand({ id: 'open-map', name: 'Open mind map of the current note', callback: () => { void this.openMap(); } });
+		this.addCommand({ id: 'search-topics', name: 'Find a topic in the mind map', callback: () => { void this.withMap((v) => v.focusSearch()); } });
+		this.addCommand({ id: 'fit-map', name: 'Fit the mind map to the view', callback: () => { void this.withMap((v) => v.fitMap()); } });
+		this.addCommand({ id: 'zoom-in-map', name: 'Zoom the mind map in', callback: () => { void this.withMap((v) => v.zoomBy(1.2)); } });
+		this.addCommand({ id: 'zoom-out-map', name: 'Zoom the mind map out', callback: () => { void this.withMap((v) => v.zoomBy(1 / 1.2)); } });
+		this.addCommand({ id: 'collapse-level-1', name: 'Show 1 level of the mind map', callback: () => { void this.withMap((v) => v.collapseToDepth(1)); } });
+		this.addCommand({ id: 'collapse-level-2', name: 'Show 2 levels of the mind map', callback: () => { void this.withMap((v) => v.collapseToDepth(2)); } });
+		this.addCommand({ id: 'collapse-level-3', name: 'Show 3 levels of the mind map', callback: () => { void this.withMap((v) => v.collapseToDepth(3)); } });
+		this.addCommand({ id: 'collapse-all', name: 'Collapse every branch of the mind map', callback: () => { void this.withMap((v) => v.collapseAll()); } });
+		this.addCommand({ id: 'expand-all', name: 'Expand every branch of the mind map', callback: () => { void this.withMap((v) => v.expandAll()); } });
 		this.addCommand({ id: 'export-svg', name: 'Export the current note as an SVG mind map', checkCallback: (c) => this.withNote(c, (f) => this.exportImage(f, 'svg')) });
 		this.addCommand({ id: 'export-png', name: 'Export the current note as a PNG mind map', checkCallback: (c) => this.withNote(c, (f) => this.exportImage(f, 'png')) });
 		this.addCommand({ id: 'export-xmind', name: 'Export the current note to XMind (Pro)', checkCallback: (c) => this.withNote(c, (f) => this.exportFormat(f, 'xmind')) });
@@ -267,6 +404,12 @@ export default class MapwisePlugin extends Plugin {
 		else this.app.workspace.setActiveLeaf(leaf, { focus: false });
 	}
 
+	private async withMap(fn: (v: MapView) => void) {
+		await this.openMap();
+		const v = this.views()[0];
+		if (v) fn(v);
+	}
+
 	async jumpTo(file: TFile | null, line: number) {
 		if (!file || line < 0) return;
 		const leaf = this.app.workspace.getLeavesOfType('markdown').find((l) => (l.view as MarkdownView).file?.path === file.path) ?? this.app.workspace.getLeaf(false);
@@ -295,6 +438,7 @@ export default class MapwisePlugin extends Plugin {
 
 	exportMenu(file: TFile | null) {
 		if (!file) { new Notice('Open a note first.'); return; }
+		if (!this.isPro()) { void this.showExportPreview(file); return; }
 		const m = new Menu();
 		m.addItem((i) => i.setTitle('XMind (.xmind)').onClick(() => { void this.exportFormat(file, 'xmind'); }));
 		m.addItem((i) => i.setTitle('OPML (.opml)').onClick(() => { void this.exportFormat(file, 'opml'); }));
@@ -303,12 +447,24 @@ export default class MapwisePlugin extends Plugin {
 	}
 
 	async exportFormat(file: TFile, f: MapFormat): Promise<TFile | null> {
-		if (!this.isPro()) { new Notice('Exporting to XMind, OPML and FreeMind is part of Mapwise Pro (' + PRICE_LABEL + ' once). SVG and PNG export are free.'); this.openProSettings(); return null; }
+		if (!this.isPro()) { await this.showExportPreview(file); return null; }
 		const tree = this.outline(await this.app.vault.cachedRead(file), file.basename);
 		const dir = parentOf(file.path);
 		if (f === 'xmind') return this.save(dir, file.basename + '.xmind', writeXmind(tree));
 		if (f === 'opml') return this.save(dir, file.basename + '.opml', writeOpml(tree));
 		return this.save(dir, file.basename + '.mm', writeFreeMind(tree));
+	}
+
+	/** Free users can inspect what Pro export would write. Nothing is saved. */
+	async showExportPreview(file: TFile): Promise<void> {
+		const tree = this.outline(await this.app.vault.cachedRead(file), file.basename);
+		const rows = previewExports(tree);
+		const topics = countNodes(tree);
+		new Notice('Preview of Pro export: ' + topics + ' topics. Saving XMind, OPML and FreeMind files is part of Mapwise Pro (' + PRICE_LABEL + ' once). SVG and PNG export are free.');
+		new ProPreviewModal(this.app, this, 'Pro export preview', [
+			'This note has ' + topics + ' topics, ' + rows[0].notes + ' topic notes and ' + rows[0].tasks + ' tasks.',
+			'Saving these files is part of Mapwise Pro (' + PRICE_LABEL + ' once). SVG and PNG export stay free. Nothing was written.',
+		], rows.map((r) => ({ title: r.label, body: r.hint + '\n\n' + r.snippet }))).open();
 	}
 
 	openPicker() {
@@ -325,12 +481,12 @@ export default class MapwisePlugin extends Plugin {
 	}
 	async importVaultFile(file: TFile) { return this.importBytes(file.name, new Uint8Array(await this.app.vault.readBinary(file))); }
 
-	/** Pro: one note per map (XMind sheets each become a note). Never overwrites. */
+	/** Pro: one note per map (XMind sheets each become a note). Never overwrites. Free users get a local preview. */
 	async importBytes(name: string, bytes: Uint8Array): Promise<TFile[]> {
-		if (!this.isPro()) { new Notice('Importing XMind, OPML and FreeMind maps is part of Mapwise Pro (' + PRICE_LABEL + ' once).'); this.openProSettings(); return []; }
 		if (!formatOf(name)) { new Notice('Choose an .xmind, .opml or .mm file.'); return []; }
 		try {
 			const maps = readMap(name, bytes, browserXml);
+			if (!this.isPro()) { this.showImportPreview(name, maps); return []; }
 			const out: TFile[] = [];
 			for (const m of maps) {
 				const title = safeFileName(m.text || name.replace(/\.[^.]+$/, ''));
@@ -344,6 +500,19 @@ export default class MapwisePlugin extends Plugin {
 			else { console.error('Mapwise: import failed', e); new Notice('Could not import “' + name + '”: ' + ((e as Error).message || String(e)), 10000); }
 			return [];
 		}
+	}
+
+	/** Reads the file on this device and shows titles and counts. No note is created. */
+	showImportPreview(name: string, maps: MapNode[]): void {
+		const p = previewImport(name, maps);
+		new Notice('Preview of “' + name + '”: ' + p.totalTopics + ' topics in ' + p.maps.length + (p.maps.length === 1 ? ' map' : ' maps') + '. Importing is part of Mapwise Pro (' + PRICE_LABEL + ' once). Nothing was imported.');
+		new ProPreviewModal(this.app, this, 'Pro import preview', [
+			'“' + name + '” holds ' + p.totalTopics + ' topics in ' + p.maps.length + (p.maps.length === 1 ? ' map.' : ' maps.'),
+			'Importing into notes is part of Mapwise Pro (' + PRICE_LABEL + ' once). Nothing was imported.',
+		], p.maps.map((m) => ({
+			title: m.title + ' · ' + m.topics + ' topics',
+			body: (m.sample.length ? m.sample.join('\n') : '(no child topics)') + (m.notes || m.tasks ? '\n\n' + m.notes + ' notes, ' + m.tasks + ' tasks' : ''),
+		}))).open();
 	}
 
 	async save(dir: string, name: string, data: string | Uint8Array): Promise<TFile> {
